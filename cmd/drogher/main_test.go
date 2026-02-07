@@ -129,6 +129,60 @@ func TestRun(t *testing.T) {
 			}
 		})
 	})
+	t.Run("should work inside an existing git repo (nested)", func(t *testing.T) {
+		stdout := new(bytes.Buffer)
+		stderr := new(bytes.Buffer)
+
+		// 1. 親リポジトリ (Parent) を作成 & init
+		parentDir := t.TempDir()
+
+		// 親で git init してコミット可能な状態にする
+		exec.Command("git", "-C", parentDir, "init").Run()
+		exec.Command("git", "-C", parentDir, "config", "user.email", "test@example.com").Run()
+		exec.Command("git", "-C", parentDir, "config", "user.name", "Test User").Run()
+		// 初回コミットをしておく（HEADを作るため）
+		exec.Command("git", "-C", parentDir, "commit", "--allow-empty", "-m", "root").Run()
+
+		// 2. Sync元 (Src) と Sync先 (Dst = Parent/Child) の準備
+		src := t.TempDir()
+		dst := filepath.Join(parentDir, "sub", "folder") // 2階層深くしてみる
+
+		// データ作成
+		os.WriteFile(filepath.Join(src, "data.txt"), []byte("nested data"), 0644)
+
+		// 3. 実行
+		// ※ dstフォルダが存在しなくても、syncer.Mirror が親切に作ってくれるはず
+		exitCode := run([]string{"-src", src, "-dst", dst}, stdout, stderr)
+
+		// 4. 検証
+		if exitCode != 0 {
+			t.Fatalf("Run failed: %s", stderr.String())
+		}
+
+		// A: Parentには .git があるはず
+		if _, err := os.Stat(filepath.Join(parentDir, ".git")); os.IsNotExist(err) {
+			t.Error("Parent .git should exist")
+		}
+
+		// B: Dst (Sub folder) には .git が「ない」はず (親を使うから)
+		if _, err := os.Stat(filepath.Join(dst, ".git")); !os.IsNotExist(err) {
+			t.Error("Nested .git directory should NOT be created (it should use parent repo)")
+		}
+
+		// C: Dst に .gitattributes はあるはず (そのフォルダ専用の設定)
+		if _, err := os.Stat(filepath.Join(dst, ".gitattributes")); os.IsNotExist(err) {
+			t.Error(".gitattributes should be created in the sub folder")
+		}
+
+		// D: コミットが成功しているか (Parent側でログ確認)
+		//    git log で "Sync from Dropbox" が記録されているか
+		cmd := exec.Command("git", "log", "--oneline", "--", "sub/folder")
+		cmd.Dir = parentDir
+		out, _ := cmd.Output()
+		if !strings.Contains(string(out), "Sync from Dropbox") {
+			t.Errorf("Commit log not found in parent repo. Got: %s", string(out))
+		}
+	})
 }
 
 func TestRun_ConfigBehavior(t *testing.T) {

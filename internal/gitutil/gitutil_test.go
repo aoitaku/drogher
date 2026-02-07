@@ -134,6 +134,66 @@ func TestCommit_Failure_NoConfig(t *testing.T) {
 		t.Logf("Expected error received: %v", err)
 	}
 }
+func TestEnsureRepo_Subdirectory(t *testing.T) {
+	// 1. 親リポジトリ (Parent Repo) を作成
+	parentDir := t.TempDir()
+
+	// 親ディレクトリで git init しておく
+	if err := exec.Command("git", "-C", parentDir, "init").Run(); err != nil {
+		t.Fatalf("Failed to init parent repo: %v", err)
+	}
+
+	// コミットできるようにユーザー設定をしておく (以前作ったヘルパーを使用)
+	setupGitIdentity(t, parentDir)
+
+	// 親で一度コミットしておく（リポジトリを正常な状態にする）
+	exec.Command("git", "-C", parentDir, "commit", "--allow-empty", "-m", "root commit").Run()
+
+	// 2. 同期先となるサブディレクトリ (Child Dir) を作成
+	// 例: parentDir/assets/dropbox_sync
+	childDir := filepath.Join(parentDir, "assets", "dropbox_sync")
+	if err := os.MkdirAll(childDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. テスト対象を実行
+	// childDir をターゲットにして gitutil を初期化
+	repo := New(childDir)
+	lfsExts := []string{"png", "jpg"}
+
+	if err := repo.EnsureRepo(lfsExts); err != nil {
+		t.Fatalf("EnsureRepo failed: %v", err)
+	}
+
+	// 4. 検証
+
+	// A: childDir 直下に .git フォルダが「作られていない」こと
+	//    (もし作られていたら、入れ子リポジトリになってしまっている！)
+	if _, err := os.Stat(filepath.Join(childDir, ".git")); !os.IsNotExist(err) {
+		t.Error("Should NOT run 'git init' inside a subdirectory of an existing repo")
+	}
+
+	// B: .gitattributes は childDir 直下に「作られている」こと
+	//    (そのフォルダ専用の設定ファイルとして配置されるべき)
+	attrPath := filepath.Join(childDir, ".gitattributes")
+	if _, err := os.Stat(attrPath); os.IsNotExist(err) {
+		t.Error(".gitattributes should be created in the target directory")
+	}
+
+	// C: 中身の確認
+	content, _ := os.ReadFile(attrPath)
+	if !strings.Contains(string(content), "*.png filter=lfs") {
+		t.Errorf("LFS config missing. Got: %s", string(content))
+	}
+
+	// D: ちゃんと親リポジトリの一部として認識されているか？
+	//    childDir 内で git rev-parse --show-toplevel を叩いて確認
+	cmd := exec.Command("git", "rev-parse", "--is-inside-work-tree")
+	cmd.Dir = childDir
+	if err := cmd.Run(); err != nil {
+		t.Errorf("childDir should be inside a work tree")
+	}
+}
 
 // --- ヘルパー ---
 

@@ -2,7 +2,10 @@ module github.com/aoitaku/drogher
 
 go 1.25.7
 
-require github.com/otiai10/copy v1.14.1
+require (
+	github.com/BurntSushi/toml v1.6.0
+	github.com/otiai10/copy v1.14.1
+)
 
 require (
 	github.com/otiai10/mint v1.6.3 // indirect

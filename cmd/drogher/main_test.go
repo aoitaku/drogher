@@ -11,23 +11,27 @@ import (
 )
 
 func TestRun(t *testing.T) {
-	t.Run("should fail if args are missing", func(t *testing.T) {
-		// 出力をキャプチャするためのバッファ
+	originalWd, _ := os.Getwd()
+	defer os.Chdir(originalWd)
+
+	workDir := t.TempDir()
+	os.Chdir(workDir)
+	defer os.Chdir(originalWd) // おまじない (念のため二重にかけておく)
+
+	t.Run("should fail if args are missing and no config exists", func(t *testing.T) {
 		stdout := new(bytes.Buffer)
 		stderr := new(bytes.Buffer)
 
-		// 引数なしで実行
 		args := []string{}
 		exitCode := run(args, stdout, stderr)
 
-		// 検証: 終了コードは 1
 		if exitCode != 1 {
 			t.Errorf("Expected exit code 1, but got %d", exitCode)
 		}
 
-		// 検証: エラーメッセージが含まれているか
-		if !strings.Contains(stderr.String(), "Error: Both -src and -dst arguments are required") {
-			t.Errorf("Stderr should contain error message, got: %s", stderr.String())
+		// "Config error" (設定ファイルが見つからないエラー)
+		if !strings.Contains(stderr.String(), "Config error") {
+			t.Errorf("Stderr should contain config error, got: %s", stderr.String())
 		}
 	})
 
@@ -35,23 +39,18 @@ func TestRun(t *testing.T) {
 		stdout := new(bytes.Buffer)
 		stderr := new(bytes.Buffer)
 
-		// テスト用の一時ディレクトリ作成
 		src := t.TempDir()
 		dst := t.TempDir()
 
-		// ダミーファイル作成
-		os.WriteFile(src+"/test.txt", []byte("hello"), 0644)
+		os.WriteFile(filepath.Join(src, "test.txt"), []byte("hello"), 0644)
 
-		// 正しい引数で実行 (-src ... -dst ...)
 		args := []string{"-src", src, "-dst", dst}
 		exitCode := run(args, stdout, stderr)
 
-		// 検証: 終了コードは 0 (成功)
 		if exitCode != 0 {
 			t.Errorf("Expected exit code 0, but got %d. Stderr: %s", exitCode, stderr.String())
 		}
 
-		// 検証: 完了メッセージが出ているか
 		if !strings.Contains(stdout.String(), "Mission Complete") {
 			t.Errorf("Stdout should contain success message, got: %s", stdout.String())
 		}
@@ -129,6 +128,123 @@ func TestRun(t *testing.T) {
 				t.Errorf("File content mismatch. Got %s", string(content))
 			}
 		})
+	})
+}
+
+func TestRun_ConfigBehavior(t *testing.T) {
+	// テスト実行前のカレントディレクトリを保存（あとで戻すため）
+	originalWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(originalWd)
+
+	t.Run("Case 1: Auto-generate config when args provided", func(t *testing.T) {
+		// 1. テスト用の作業ディレクトリを作成して移動
+		workDir := t.TempDir()
+		if err := os.Chdir(workDir); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chdir(originalWd)
+
+		// 同期用のダミーフォルダ作成
+		src := t.TempDir()
+		dst := t.TempDir()
+		os.WriteFile(filepath.Join(src, "test.txt"), []byte("data"), 0644)
+
+		// 2. 引数付きで実行
+		stdout := new(bytes.Buffer)
+		stderr := new(bytes.Buffer)
+		args := []string{"-src", src, "-dst", dst}
+
+		exitCode := run(args, stdout, stderr)
+
+		// 3. 検証
+		if exitCode != 0 {
+			t.Fatalf("Run failed: %s", stderr.String())
+		}
+
+		// drogher.toml が生成されているか？
+		tomlPath := filepath.Join(workDir, "drogher.toml")
+		if _, err := os.Stat(tomlPath); os.IsNotExist(err) {
+			t.Error("drogher.toml should be created automatically")
+		}
+
+		// 中身にパスが含まれているか？
+		content, _ := os.ReadFile(tomlPath)
+		// Windowsパスのバックスラッシュ対応のため、パスをそのまま比較せず部分一致を見る
+		if !strings.Contains(string(content), "src =") || !strings.Contains(string(content), "dst =") {
+			t.Errorf("TOML content seems invalid: %s", string(content))
+		}
+	})
+
+	t.Run("Case 2: Load existing config when no args", func(t *testing.T) {
+		// 1. 作業ディレクトリ作成 & 移動
+		workDir := t.TempDir()
+		if err := os.Chdir(workDir); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chdir(originalWd)
+
+		src := t.TempDir()
+		dst := t.TempDir()
+		os.WriteFile(filepath.Join(src, "existing.txt"), []byte("data"), 0644)
+
+		// 2. drogher.toml を手動で配置 (TOMLの形式で書く)
+		// Windowsパスのエスケープ問題を避けるため、filepath.ToSlash を使うと安全
+		tomlContent := `
+src = "` + filepath.ToSlash(src) + `"
+dst = "` + filepath.ToSlash(dst) + `"
+`
+		if err := os.WriteFile("drogher.toml", []byte(tomlContent), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		// 3. 引数なしで実行
+		stdout := new(bytes.Buffer)
+		stderr := new(bytes.Buffer)
+		args := []string{} // 引数なし
+
+		exitCode := run(args, stdout, stderr)
+
+		// 4. 検証
+		if exitCode != 0 {
+			t.Fatalf("Run failed with config: %s", stderr.String())
+		}
+
+		// 設定ファイルが読み込まれたログが出ているか
+		if !strings.Contains(stdout.String(), "Loading drogher.toml") {
+			t.Error("Should log loading of config file")
+		}
+
+		// 実際に同期が行われたか (Gitリポジトリができているか)
+		if _, err := os.Stat(filepath.Join(dst, ".git")); os.IsNotExist(err) {
+			t.Error("Sync did not run correctly using config paths")
+		}
+	})
+
+	t.Run("Case 3: Fail when no args and no config", func(t *testing.T) {
+		// 1. 作業ディレクトリ作成 & 移動
+		workDir := t.TempDir()
+		if err := os.Chdir(workDir); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chdir(originalWd)
+
+		// drogher.toml は作らない
+
+		// 2. 引数なし実行
+		stdout := new(bytes.Buffer)
+		stderr := new(bytes.Buffer)
+		exitCode := run([]string{}, stdout, stderr)
+
+		// 3. 検証: エラーになるはず
+		if exitCode == 0 {
+			t.Error("Should fail when config is missing")
+		}
+		if !strings.Contains(stderr.String(), "Config error") {
+			t.Errorf("Should show config error, got: %s", stderr.String())
+		}
 	})
 }
 

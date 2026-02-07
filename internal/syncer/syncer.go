@@ -9,21 +9,43 @@ import (
 	"github.com/otiai10/copy"
 )
 
+// 無視するファイル名のリスト（完全一致）
+var ignoredFiles = map[string]bool{
+	".DS_Store":   true,
+	"desktop.ini": true,
+	"Thumbs.db":   true,
+	// 必要に応じてここに追加
+}
+
 // Mirror は src から dst へファイルを同期し、不要なファイルを削除します
 func Mirror(src, dst string) error {
 	fmt.Printf("📦 Syncing from %s to %s...\n", src, dst)
 
-	// 1. コピー設定 (.git は絶対に触らせない)
+	// 1. コピー設定 (除外ロジック)
 	opt := copy.Options{
 		Skip: func(srcinfo os.FileInfo, srcfile, destfile string) (bool, error) {
+			// .git フォルダは絶対に触らない
 			if strings.Contains(destfile, ".git") {
 				return true, nil
 			}
+
+			// ★追加: ゴミファイルを除外する
+			name := filepath.Base(srcfile)
+			if ignoredFiles[name] {
+				// fmt.Printf("🙈 Ignoring: %s\n", name) // うるさい場合はコメントアウト
+				return true, nil
+			}
+
+			// "~$" で始まる一時ファイル（Office系など）も無視
+			if strings.HasPrefix(name, "~$") {
+				return true, nil
+			}
+
 			return false, nil
 		},
 	}
 
-	// 2. src -> dst へコピー (追加・更新)
+	// 2. src -> dst へコピー
 	if err := copy.Copy(src, dst, opt); err != nil {
 		return fmt.Errorf("copy failed: %w", err)
 	}
@@ -34,31 +56,31 @@ func Mirror(src, dst string) error {
 			return err
 		}
 
-		// .git フォルダ自体はスキップ
+		// .git, .gitattributes, .gitignore は保護
 		if d.IsDir() && d.Name() == ".git" {
 			return filepath.SkipDir
 		}
 
-		// Gitの設定ファイル系は削除チェックしない（保護する）
 		if d.Name() == ".gitattributes" || d.Name() == ".gitignore" {
 			return nil
 		}
 
-		// ルートディレクトリ自体はスキップ
 		if path == dst {
 			return nil
 		}
 
-		// 相対パスを取得 (例: "dst/img/logo.png" -> "img/logo.png")
 		relPath, err := filepath.Rel(dst, path)
 		if err != nil {
 			return err
 		}
 
-		// src 側に同じファイルがあるか確認
+		// 無視すべきファイルなら、削除チェックもしない（手元にあっても放置）
+		if ignoredFiles[d.Name()] || strings.HasPrefix(d.Name(), "~$") {
+			return nil
+		}
+
 		srcPath := filepath.Join(src, relPath)
 		if _, err := os.Stat(srcPath); os.IsNotExist(err) {
-			// src に無いので、dst から削除
 			fmt.Printf("🗑️  Removing outdated: %s\n", relPath)
 			return os.RemoveAll(path)
 		}

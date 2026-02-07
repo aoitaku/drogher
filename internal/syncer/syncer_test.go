@@ -48,6 +48,38 @@ func TestMirror(t *testing.T) {
 			t.Errorf(".git content should be protected: %s", target)
 		}
 	})
+
+	t.Run("should ignore garbage files", func(t *testing.T) {
+		// 今回だけの専用環境を作る
+		s := t.TempDir()
+		d := t.TempDir()
+
+		// 1. Source側に「必要なファイル」と「ゴミファイル」を混ぜて作る
+		createFile(t, s, "important.txt") // コピーされるべき
+		createFile(t, s, "desktop.ini")   // 無視されるべき (完全一致)
+		createFile(t, s, ".DS_Store")     // 無視されるべき (完全一致)
+		createFile(t, s, "~$temp.docx")   // 無視されるべき (プレフィックス)
+
+		// 2. 同期実行
+		if err := Mirror(s, d); err != nil {
+			t.Fatalf("Mirror failed: %v", err)
+		}
+
+		// 3. 検証
+
+		// 必要なファイルはあるか？
+		if !exists(t, filepath.Join(d, "important.txt")) {
+			t.Error("important.txt should be copied")
+		}
+
+		// ゴミファイルが混入していないか？
+		garbage := []string{"desktop.ini", ".DS_Store", "~$temp.docx"}
+		for _, g := range garbage {
+			if exists(t, filepath.Join(d, g)) {
+				t.Errorf("Garbage file should be ignored, but found: %s", g)
+			}
+		}
+	})
 }
 
 // --- ヘルパー関数 ---

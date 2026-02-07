@@ -34,12 +34,17 @@ func Mirror(src, dst string) error {
 			return err
 		}
 
-		// .git フォルダの中身は絶対に削除チェックしない
+		// .git フォルダ自体はスキップ
 		if d.IsDir() && d.Name() == ".git" {
 			return filepath.SkipDir
 		}
 
-		// ルートディレクトリ自体は削除しない
+		// Gitの設定ファイル系は削除チェックしない（保護する）
+		if d.Name() == ".gitattributes" || d.Name() == ".gitignore" {
+			return nil
+		}
+
+		// ルートディレクトリ自体はスキップ
 		if path == dst {
 			return nil
 		}

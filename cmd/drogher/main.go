@@ -5,10 +5,18 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 
 	"github.com/aoitaku/drogher/internal/config"
 	"github.com/aoitaku/drogher/internal/gitutil"
 	"github.com/aoitaku/drogher/internal/syncer"
+)
+
+// ビルド時に -ldflags で値を埋め込む変数
+// デフォルト値は "dev" にしておくと、go run で動かした時に分かる
+var (
+	version  = "dev"
+	revision = "none"
 )
 
 var lfsExtensions = []string{
@@ -28,9 +36,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	srcFlag := fs.String("src", "", "Source Dropbox path")
 	dstFlag := fs.String("dst", "", "Destination Git repository path")
+	verFlag := fs.Bool("version", false, "Print version information")
 
 	if err := fs.Parse(args); err != nil {
 		return 1
+	}
+
+	// バージョンを表示して即終了
+	if *verFlag {
+		fmt.Fprintf(stdout, "Drogher %s (rev: %s)\n", version, revision)
+		fmt.Fprintf(stdout, "Go: %s, OS/Arch: %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
+		return 0
 	}
 
 	var src, dst string
